@@ -1,7 +1,7 @@
 {
   "name": "ak-kritische-geographie-atlas",
   "private": true,
-  "packageManager": "pnpm@9.15.0",
+  "packageManager": "pnpm@12.25.1",
   "scripts": {
     "dev": "pnpm --filter @ak-atlas/web dev",
     "build": "pnpm --filter @ak-atlas/web build",
