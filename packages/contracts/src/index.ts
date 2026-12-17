@@ -17,6 +17,17 @@ export type AtlasGeometry =
   | { type: 'MultiPolygon'; coordinates: GeoJSONPosition[][][] }
   | { type: 'GeometryCollection'; geometries: AtlasGeometry[] };
 
+export interface AtlasMapSource {
+  id: string;
+  title: string;
+  citation: string | null;
+  url: string | null;
+  sourceType: string | null;
+  license: string | null;
+  accessedAt: string | null;
+  note: string | null;
+}
+
 export interface AtlasMapFeatureProperties {
   featureId: string;
   itemId: string;
@@ -25,6 +36,7 @@ export interface AtlasMapFeatureProperties {
   summary: string | null;
   itemType: AtlasItemType;
   topics: string[];
+  sources: AtlasMapSource[];
 }
 
 export interface AtlasMapFeature {
@@ -58,5 +70,6 @@ export interface MapFeaturesQuery {
   bbox: [west: number, south: number, east: number, north: number];
   types?: AtlasItemType[];
   topics?: string[];
+  q?: string;
   limit?: number;
 }

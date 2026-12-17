@@ -1,45 +1,81 @@
-# Atlas-Karteninteraktion: Patch installieren
+# Atlas-Suche und Quellenanzeige installieren
 
-Dieser Patch erweitert die bestehende MapLibre-Karte um:
+Dieser Patch erweitert den bestehenden PostGIS-/MapLibre-Prototyp um:
 
-- anklickbare Punkte, Linien und Flächen
-- Detailansicht für ausgewählte Atlas-Einträge
-- automatisches Heranzoomen beim Anklicken eines Kartenobjekts oder Listeneintrags
-- Filter nach Eintragstyp
-- Filter nach Themen (mehrere Themen werden als ODER-Verknüpfung behandelt)
-- Ergebnisliste mit anklickbaren Einträgen
+- serverseitige Suche innerhalb des aktuell abgefragten Kartenausschnitts;
+- Suche in Titel, Kurzbeschreibung, URL-Kennung, Themen, Quellentiteln, Quellenangaben, Quellentypen und Quellenanmerkungen;
+- Ausgabe der zugeordneten Quellen aus `sources` und `item_sources` in der GeoJSON-API;
+- Anzeige von Quellenangabe, Link, Quellentyp, Lizenz, Abrufdatum und individueller Anmerkung im Detailbereich;
+- Prüfung externer Quell-URLs auf `http`/`https`, bevor sie als Link angezeigt werden.
 
-## Voraussetzungen
+Die API zeigt weiterhin nur Atlas-Einträge mit `status = 'published'` und gesetztem `published_at`. Die Suche bleibt auf den aktuell angefragten BBOX-Ausschnitt begrenzt (im Prototyp Köln). Dynamisches Nachladen beim Verschieben der Karte ist nicht enthalten.
 
-- Der vorherige PostGIS-/GeoJSON-API-Patch ist bereits installiert.
-- `apps/web/src/app/api/v1/map/features/route.ts` liefert eine GeoJSON FeatureCollection mit den Eigenschaften `featureId`, `title`, `slug`, `summary`, `itemType` und `topics`.
-- `@ak-atlas/contracts` enthält `AtlasMapFeature`, `AtlasMapFeatureCollection`, `AtlasGeometry` und `AtlasItemType`.
+## Enthaltene Dateien
+
+- `apps/web/src/app/api/v1/map/features/route.ts`
+- `apps/web/src/components/MapView.tsx`
+- `apps/web/src/components/MapView.module.css`
+- `packages/contracts/src/index.ts`
+
+Es werden keine Datenbanktabellen, Directus-Einstellungen oder `.env`-Dateien verändert. Es werden keine neuen npm-Abhängigkeiten benötigt.
 
 ## Installation auf macOS
 
-Im Projekt-Hauptordner ausführen:
+Im Projekt-Hauptordner ausführen.
+
+1. Laufenden Next.js-Server im Terminal mit `Ctrl + C` stoppen.
+2. Vorhandene Dateien sichern:
 
 ```bash
-unzip -o ~/Downloads/AK_Atlas_Map_Interaktion_Patch.zip
+mkdir -p ~/Desktop/atlas-vor-suche-quellen
+cp apps/web/src/app/api/v1/map/features/route.ts ~/Desktop/atlas-vor-suche-quellen/route.ts
+cp apps/web/src/components/MapView.tsx ~/Desktop/atlas-vor-suche-quellen/MapView.tsx
+cp apps/web/src/components/MapView.module.css ~/Desktop/atlas-vor-suche-quellen/MapView.module.css
+cp packages/contracts/src/index.ts ~/Desktop/atlas-vor-suche-quellen/contracts-index.ts
 ```
 
-Das ZIP enthält nur die neue MapLibre-Komponente und ihr CSS-Modul. Die Datenbank, API-Route und `.env` werden nicht verändert.
-
-Danach Next.js neu starten:
+3. ZIP im Projekt-Hauptordner entpacken:
 
 ```bash
-# Im Terminal mit dem laufenden Next.js-Prozess: Ctrl + C
+unzip -o ~/Downloads/AK_Atlas_Suche_Quellen_Patch.zip
+```
+
+4. TypeScript prüfen:
+
+```bash
+pnpm --filter @ak-atlas/web typecheck
+```
+
+5. Entwicklungsserver starten:
+
+```bash
 pnpm --filter @ak-atlas/web dev
 ```
 
-Website öffnen: http://localhost:3000
+Website: http://localhost:3000
 
-## Nutzung
+## Testen
 
-- Kartenobjekt anklicken: Detailkarte wird angezeigt und der Ausschnitt zum Objekt bewegt.
-- Eintrag in der Ergebnisliste anklicken: gleiche Auswahl- und Zoomfunktion.
-- Eintragstyp-Checkboxen: nach Ort, Projekt, Ereignis, Publikation, Akteur:in oder Konzept filtern.
-- Themen-Checkboxen: nach einem oder mehreren Themen filtern. Bei mehreren Themen genügt die Zuordnung zu mindestens einem ausgewählten Thema.
-- „Alle“ setzt den jeweiligen Filter zurück; „Filter zurücksetzen“ setzt beide Filter zurück.
+In einem zweiten Terminal:
 
-Hinweis: Die API lädt weiterhin den festgelegten Köln-Ausschnitt (`6.7,50.7,7.2,51.1`). Dynamisches Nachladen beim Verschieben der Karte ist nicht Bestandteil dieses Patches.
+```bash
+curl -sS -i "http://localhost:3000/api/v1/map/features?bbox=6.7,50.7,7.2,51.1"
+```
+
+Die JSON-Properties jedes Features enthalten nun zusätzlich `sources`, ein Array mit Quellenmetadaten und der individuellen Verknüpfungsanmerkung.
+
+Suche beispielhaft nach einem Testquellentitel:
+
+```bash
+curl -sS "http://localhost:3000/api/v1/map/features?bbox=6.7,50.7,7.2,51.1&q=Testquelle"
+```
+
+Die Weboberfläche bietet rechts im Seitenbereich das Suchfeld „Atlas durchsuchen“. Die Suche findet Treffer in Titeln, Kurzbeschreibungen, Slugs, Themen und Quellen. Nach Auswahl eines Kartenobjekts oder Listeneintrags erscheinen die verknüpften Quellen in der Detailansicht.
+
+## Einschränkung
+
+Die Suche ist derzeit auf den im API-Aufruf übergebenen Kartenausschnitt beschränkt. Der Prototyp verwendet standardmäßig den Kölner Ausschnitt `6.7,50.7,7.2,51.1`. Für eine atlasweite Suche und dynamisches Nachladen beim Verschieben/Zoomen ist ein weiterer Ausbauschritt erforderlich.
+
+## Rückgängig machen
+
+Next.js stoppen und die vier zuvor gesicherten Dateien aus `~/Desktop/atlas-vor-suche-quellen` an die ursprünglichen Pfade zurückkopieren. Die Datenbank wurde von diesem Patch nicht verändert.

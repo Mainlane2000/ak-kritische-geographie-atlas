@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import maplibregl, {
   LngLatBounds,
   type GeoJSONSource,
@@ -13,6 +13,7 @@ import type {
   AtlasItemType,
   AtlasMapFeature,
   AtlasMapFeatureCollection,
+  AtlasMapSource,
 } from '@ak-atlas/contracts';
 import styles from './MapView.module.css';
 
@@ -27,6 +28,30 @@ const ITEM_TYPES: { value: AtlasItemType; label: string }[] = [
   { value: 'actor', label: 'Akteur:in' },
   { value: 'concept', label: 'Konzept' },
 ];
+
+async function requestFeatures(query = ''): Promise<AtlasMapFeatureCollection> {
+  const params = new URLSearchParams({ bbox: BBOX, limit: '1000' });
+  if (query.trim()) params.set('q', query.trim());
+
+  const response = await fetch(`/api/v1/map/features?${params.toString()}`, {
+    cache: 'no-store',
+  });
+
+  if (!response.ok) {
+    const body = await response.json().catch(() => null);
+    throw new Error(body?.error || `API antwortet mit HTTP ${response.status}`);
+  }
+
+  const collection = (await response.json()) as AtlasMapFeatureCollection;
+  if (
+    collection.type !== 'FeatureCollection' ||
+    !Array.isArray(collection.features)
+  ) {
+    throw new Error('Die API hat keine gültige GeoJSON FeatureCollection geliefert.');
+  }
+
+  return collection;
+}
 
 function extendBoundsFromCoordinates(value: unknown, bounds: LngLatBounds) {
   if (!Array.isArray(value)) return;
@@ -66,11 +91,7 @@ function zoomToGeometry(map: MapLibreMap, geometry: AtlasGeometry) {
     return;
   }
 
-  map.fitBounds(bounds, {
-    padding: 64,
-    maxZoom: 14,
-    duration: 850,
-  });
+  map.fitBounds(bounds, { padding: 64, maxZoom: 14, duration: 850 });
 }
 
 function asFeatureCollection(features: AtlasMapFeature[]): FeatureCollection {
@@ -84,6 +105,44 @@ function typeLabel(value: AtlasItemType) {
   return ITEM_TYPES.find((item) => item.value === value)?.label ?? value;
 }
 
+function safeHttpUrl(value: string | null): string | null {
+  if (!value) return null;
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:'
+      ? parsed.toString()
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function SourceDetails({ source }: { source: AtlasMapSource }) {
+  const href = safeHttpUrl(source.url);
+
+  return (
+    <li className={styles.sourceItem}>
+      <strong className={styles.sourceTitle}>{source.title}</strong>
+      {source.citation && <p className={styles.sourceCitation}>{source.citation}</p>}
+      {href && (
+        <a className={styles.sourceLink} href={href} target="_blank" rel="noreferrer noopener">
+          Quelle öffnen
+        </a>
+      )}
+      <dl className={styles.sourceMeta}>
+        {source.sourceType && <div><dt>Quellentyp</dt><dd>{source.sourceType}</dd></div>}
+        {source.license && <div><dt>Lizenz</dt><dd>{source.license}</dd></div>}
+        {source.accessedAt && <div><dt>Abgerufen am</dt><dd>{source.accessedAt}</dd></div>}
+      </dl>
+      {source.note && (
+        <p className={styles.sourceNote}>
+          <strong>Anmerkung:</strong> {source.note}
+        </p>
+      )}
+    </li>
+  );
+}
+
 export default function MapView() {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
@@ -95,6 +154,9 @@ export default function MapView() {
     ITEM_TYPES.map((item) => item.value)
   );
   const [selectedTopics, setSelectedTopics] = useState<string[]>([]);
+  const [searchValue, setSearchValue] = useState('');
+  const [appliedSearch, setAppliedSearch] = useState('');
+  const [isSearching, setIsSearching] = useState(false);
   const [mapReady, setMapReady] = useState(false);
   const [status, setStatus] = useState('Kartendaten werden geladen …');
   const [error, setError] = useState<string | null>(null);
@@ -123,9 +185,7 @@ export default function MapView() {
 
     const map = new maplibregl.Map({
       container: containerRef.current,
-      style:
-        process.env.NEXT_PUBLIC_MAP_STYLE_URL ||
-        'https://tiles.openfreemap.org/styles/liberty',
+      style: process.env.NEXT_PUBLIC_MAP_STYLE_URL || 'https://tiles.openfreemap.org/styles/liberty',
       center: INITIAL_CENTER,
       zoom: 11.5,
       minZoom: 3,
@@ -140,24 +200,8 @@ export default function MapView() {
 
     map.on('load', async () => {
       try {
-        const response = await fetch(
-          `/api/v1/map/features?bbox=${encodeURIComponent(BBOX)}`,
-          { cache: 'no-store' }
-        );
-        if (!response.ok) {
-          const body = await response.json().catch(() => null);
-          throw new Error(body?.error || `API antwortet mit HTTP ${response.status}`);
-        }
-
-        const collection = (await response.json()) as AtlasMapFeatureCollection;
+        const collection = await requestFeatures();
         if (disposed) return;
-
-        if (
-          collection.type !== 'FeatureCollection' ||
-          !Array.isArray(collection.features)
-        ) {
-          throw new Error('Die API hat keine gültige GeoJSON FeatureCollection geliefert.');
-        }
 
         allFeaturesRef.current = collection.features;
         setFeatures(collection.features);
@@ -171,11 +215,7 @@ export default function MapView() {
           id: 'atlas-polygons-fill',
           type: 'fill',
           source: 'atlas-features',
-          filter: [
-            'any',
-            ['==', ['geometry-type'], 'Polygon'],
-            ['==', ['geometry-type'], 'MultiPolygon'],
-          ],
+          filter: ['any', ['==', ['geometry-type'], 'Polygon'], ['==', ['geometry-type'], 'MultiPolygon']],
           paint: { 'fill-color': '#176b61', 'fill-opacity': 0.22 },
         });
 
@@ -183,11 +223,7 @@ export default function MapView() {
           id: 'atlas-polygons-outline',
           type: 'line',
           source: 'atlas-features',
-          filter: [
-            'any',
-            ['==', ['geometry-type'], 'Polygon'],
-            ['==', ['geometry-type'], 'MultiPolygon'],
-          ],
+          filter: ['any', ['==', ['geometry-type'], 'Polygon'], ['==', ['geometry-type'], 'MultiPolygon']],
           paint: { 'line-color': '#176b61', 'line-width': 2 },
         });
 
@@ -195,11 +231,7 @@ export default function MapView() {
           id: 'atlas-lines',
           type: 'line',
           source: 'atlas-features',
-          filter: [
-            'any',
-            ['==', ['geometry-type'], 'LineString'],
-            ['==', ['geometry-type'], 'MultiLineString'],
-          ],
+          filter: ['any', ['==', ['geometry-type'], 'LineString'], ['==', ['geometry-type'], 'MultiLineString']],
           paint: { 'line-color': '#176b61', 'line-width': 3 },
         });
 
@@ -207,11 +239,7 @@ export default function MapView() {
           id: 'atlas-points',
           type: 'circle',
           source: 'atlas-features',
-          filter: [
-            'any',
-            ['==', ['geometry-type'], 'Point'],
-            ['==', ['geometry-type'], 'MultiPoint'],
-          ],
+          filter: ['any', ['==', ['geometry-type'], 'Point'], ['==', ['geometry-type'], 'MultiPoint']],
           paint: {
             'circle-radius': 8,
             'circle-color': '#176b61',
@@ -222,39 +250,22 @@ export default function MapView() {
 
         const selectFeature = (event: MapLayerMouseEvent) => {
           const mapFeature = event.features?.[0];
-          const id = String(
-            mapFeature?.properties?.featureId ?? mapFeature?.id ?? ''
-          );
-          const found = allFeaturesRef.current.find(
-            (candidate) => candidate.id === id
-          );
+          const id = String(mapFeature?.properties?.featureId ?? mapFeature?.id ?? '');
+          const found = allFeaturesRef.current.find((candidate) => candidate.id === id);
           if (!found) return;
           setSelected(found);
           zoomToGeometry(map, found.geometry);
         };
 
-        for (const layer of [
-          'atlas-polygons-fill',
-          'atlas-polygons-outline',
-          'atlas-lines',
-          'atlas-points',
-        ]) {
+        for (const layer of ['atlas-polygons-fill', 'atlas-polygons-outline', 'atlas-lines', 'atlas-points']) {
           map.on('click', layer, selectFeature);
-          map.on('mouseenter', layer, () => {
-            map.getCanvas().style.cursor = 'pointer';
-          });
-          map.on('mouseleave', layer, () => {
-            map.getCanvas().style.cursor = '';
-          });
+          map.on('mouseenter', layer, () => { map.getCanvas().style.cursor = 'pointer'; });
+          map.on('mouseleave', layer, () => { map.getCanvas().style.cursor = ''; });
         }
 
         const bounds = new LngLatBounds();
-        for (const feature of collection.features) {
-          extendBoundsFromGeometry(feature.geometry, bounds);
-        }
-        if (!bounds.isEmpty()) {
-          map.fitBounds(bounds, { padding: 64, maxZoom: 13, duration: 500 });
-        }
+        for (const feature of collection.features) extendBoundsFromGeometry(feature.geometry, bounds);
+        if (!bounds.isEmpty()) map.fitBounds(bounds, { padding: 64, maxZoom: 13, duration: 500 });
 
         setStatus(
           collection.features.length === 1
@@ -287,19 +298,49 @@ export default function MapView() {
     }
   }, [filteredFeatures, mapReady, selected]);
 
+  const loadSearch = async (query: string) => {
+    setIsSearching(true);
+    setError(null);
+    setStatus(query ? 'Suche wird ausgeführt …' : 'Kartendaten werden geladen …');
+
+    try {
+      const collection = await requestFeatures(query);
+      allFeaturesRef.current = collection.features;
+      setFeatures(collection.features);
+      setSelected(null);
+      setAppliedSearch(query);
+      setStatus(
+        `${collection.features.length} Treffer im aktuellen Kartenausschnitt` +
+        (query ? ` für „${query}“` : '')
+      );
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : 'Unbekannter Fehler';
+      setError(message);
+      setStatus('Die Suche konnte nicht ausgeführt werden.');
+    } finally {
+      setIsSearching(false);
+    }
+  };
+
+  const submitSearch = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    await loadSearch(searchValue.trim());
+  };
+
+  const clearSearch = async () => {
+    setSearchValue('');
+    await loadSearch('');
+  };
+
   const toggleType = (type: AtlasItemType) => {
     setSelectedTypes((current) =>
-      current.includes(type)
-        ? current.filter((value) => value !== type)
-        : [...current, type]
+      current.includes(type) ? current.filter((value) => value !== type) : [...current, type]
     );
   };
 
   const toggleTopic = (topic: string) => {
     setSelectedTopics((current) =>
-      current.includes(topic)
-        ? current.filter((value) => value !== topic)
-        : [...current, topic]
+      current.includes(topic) ? current.filter((value) => value !== topic) : [...current, topic]
     );
   };
 
@@ -312,6 +353,7 @@ export default function MapView() {
     setSelectedTypes(ITEM_TYPES.map((item) => item.value));
     setSelectedTopics([]);
     setSelected(null);
+    void clearSearch();
   };
 
   return (
@@ -332,21 +374,39 @@ export default function MapView() {
         <p className={styles.status}>{status}</p>
         {error && <p className={styles.error} role="alert"><strong>Fehler:</strong> {error}</p>}
 
+        <form className={styles.searchForm} onSubmit={submitSearch} role="search">
+          <label className={styles.searchLabel} htmlFor="atlas-search">Atlas durchsuchen</label>
+          <div className={styles.searchRow}>
+            <input
+              id="atlas-search"
+              className={styles.searchInput}
+              type="search"
+              value={searchValue}
+              onChange={(event) => setSearchValue(event.target.value)}
+              placeholder="Titel, Thema oder Quelle …"
+              maxLength={120}
+            />
+            <button className={styles.searchButton} type="submit" disabled={isSearching}>
+              {isSearching ? '…' : 'Suchen'}
+            </button>
+          </div>
+          {(appliedSearch || searchValue) && (
+            <button type="button" className={styles.textButton} onClick={() => void clearSearch()} disabled={isSearching}>
+              Suche zurücksetzen
+            </button>
+          )}
+          <p className={styles.help}>Sucht in Titeln, Kurzbeschreibungen, Themen und Quellen des aktuellen Kartenausschnitts.</p>
+        </form>
+
         <div className={styles.filterGroup}>
           <div className={styles.filterHeading}>
             <h3>Eintragstyp</h3>
-            <button type="button" className={styles.textButton} onClick={() => setSelectedTypes(ITEM_TYPES.map((item) => item.value))}>
-              Alle
-            </button>
+            <button type="button" className={styles.textButton} onClick={() => setSelectedTypes(ITEM_TYPES.map((item) => item.value))}>Alle</button>
           </div>
           <div className={styles.options}>
             {ITEM_TYPES.map((item) => (
               <label className={styles.option} key={item.value}>
-                <input
-                  type="checkbox"
-                  checked={selectedTypes.includes(item.value)}
-                  onChange={() => toggleType(item.value)}
-                />
+                <input type="checkbox" checked={selectedTypes.includes(item.value)} onChange={() => toggleType(item.value)} />
                 <span>{item.label}</span>
               </label>
             ))}
@@ -356,19 +416,13 @@ export default function MapView() {
         <div className={styles.filterGroup}>
           <div className={styles.filterHeading}>
             <h3>Themen</h3>
-            <button type="button" className={styles.textButton} onClick={() => setSelectedTopics([])}>
-              Alle
-            </button>
+            <button type="button" className={styles.textButton} onClick={() => setSelectedTopics([])}>Alle</button>
           </div>
           {topicOptions.length > 0 ? (
             <div className={styles.options}>
               {topicOptions.map((topic) => (
                 <label className={styles.option} key={topic}>
-                  <input
-                    type="checkbox"
-                    checked={selectedTopics.includes(topic)}
-                    onChange={() => toggleTopic(topic)}
-                  />
+                  <input type="checkbox" checked={selectedTopics.includes(topic)} onChange={() => toggleTopic(topic)} />
                   <span>{topic}</span>
                 </label>
               ))}
@@ -376,14 +430,12 @@ export default function MapView() {
           ) : (
             <p className={styles.muted}>Für die geladenen Einträge sind keine Themen vorhanden.</p>
           )}
-          <p className={styles.help}>Bei mehreren ausgewählten Themen wird ein Eintrag angezeigt, wenn er mindestens einem davon zugeordnet ist.</p>
+          <p className={styles.help}>Bei mehreren ausgewählten Themen genügt die Zuordnung zu mindestens einem Thema.</p>
         </div>
 
         <div className={styles.listHeading}>
           <h3>Ergebnisse</h3>
-          <button type="button" className={styles.textButton} onClick={resetFilters}>
-            Filter zurücksetzen
-          </button>
+          <button type="button" className={styles.textButton} onClick={resetFilters}>Filter zurücksetzen</button>
         </div>
 
         {filteredFeatures.length > 0 ? (
@@ -398,9 +450,8 @@ export default function MapView() {
                 <span className={styles.featureTitle}>{feature.properties.title}</span>
                 <span className={styles.featureMeta}>
                   {typeLabel(feature.properties.itemType)}
-                  {feature.properties.topics.length > 0
-                    ? ` · ${feature.properties.topics.join(', ')}`
-                    : ''}
+                  {feature.properties.topics.length > 0 ? ` · ${feature.properties.topics.join(', ')}` : ''}
+                  {feature.properties.sources.length > 0 ? ` · ${feature.properties.sources.length} Quelle(n)` : ''}
                 </span>
               </button>
             ))}
@@ -409,7 +460,7 @@ export default function MapView() {
           <p className={styles.empty}>
             {error
               ? 'Die Kartendaten konnten nicht geladen werden.'
-              : 'Keine Einträge entsprechen den aktuellen Filtern. Entwürfe werden in der öffentlichen Karte nicht angezeigt.'}
+              : 'Keine Einträge entsprechen der Suche oder den aktuellen Filtern. Entwürfe werden in der öffentlichen Karte nicht angezeigt.'}
           </p>
         )}
 
@@ -417,9 +468,7 @@ export default function MapView() {
           <article className={styles.detail} aria-live="polite">
             <div className={styles.detailHeading}>
               <h3>Ausgewählter Eintrag</h3>
-              <button type="button" className={styles.textButton} onClick={() => setSelected(null)}>
-                Schließen
-              </button>
+              <button type="button" className={styles.textButton} onClick={() => setSelected(null)}>Schließen</button>
             </div>
             <h4>{selected.properties.title}</h4>
             <p>{selected.properties.summary || 'Keine Kurzbeschreibung vorhanden.'}</p>
@@ -428,11 +477,22 @@ export default function MapView() {
               <div><dt>Themen</dt><dd>{selected.properties.topics.length ? selected.properties.topics.join(', ') : 'Keine Themen zugeordnet'}</dd></div>
               <div><dt>URL-Kennung</dt><dd>{selected.properties.slug}</dd></div>
             </dl>
+
+            <section className={styles.sourcesSection}>
+              <h5>Quellen und Nachweise</h5>
+              {selected.properties.sources.length > 0 ? (
+                <ul className={styles.sourceList}>
+                  {selected.properties.sources.map((source) => <SourceDetails key={source.id} source={source} />)}
+                </ul>
+              ) : (
+                <p className={styles.muted}>Für diesen Eintrag sind keine Quellen hinterlegt.</p>
+              )}
+            </section>
           </article>
         )}
 
         <p className={styles.footerNote}>
-          Die öffentliche Karte zeigt ausschließlich veröffentlichte Atlas-Einträge mit Veröffentlichungsdatum.
+          Die öffentliche Karte zeigt ausschließlich veröffentlichte Atlas-Einträge mit Veröffentlichungsdatum. Die Suche ist auf den aktuell abgefragten Kartenausschnitt begrenzt.
         </p>
       </aside>
     </section>
